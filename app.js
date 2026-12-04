@@ -1,9 +1,10 @@
-/* CTICU Case Check-In
-   Unfolding cases, one stage at a time: answer -> commit -> see what an
-   experienced CTICU nurse would consider -> rate yourself -> next stage.
-   On finish, responses go to FormSubmit (-> Outlook -> Power Automate ->
-   SharePoint) when config.formSubmitId is set; otherwise local download only.
-   Educator rubric and critical misses are deliberately NOT in this page. */
+/* CTICU Case Check-In — objective, auto-scored unfolding cases.
+   Stage flow: answer every item -> rate confidence -> commit (locks) ->
+   see score, right/wrong marks and rationale -> next stage.
+   Scores roll up by stage and by clinical-judgment step; red-flag options
+   are recorded. Results go to the Power Automate HTTP flow (config.flowUrl)
+   or, if unset, are download-only. The only free text is one optional,
+   ungraded reflection at the end. */
 
 (() => {
   "use strict";
@@ -11,99 +12,201 @@
   const appEl = document.getElementById("app");
   const progressText = document.getElementById("progress-text");
   const barFill = document.getElementById("stage-bar-fill");
-  const SAVE_KEY = "cticu.checkin.inprogress";
-  const MAX_STAGES = 3, MAX_Q = 3;
-  const SELF = { got: "Got the key points", some: "Got some of it", missed: "Missed key points" };
+  const SAVE_KEY = "cticu.checkin.v2";
+  const MAX_STAGES = 3;
+  const STEPS = ["recognize", "analyze", "prioritize", "act", "evaluate"];
+  const STEP_LABEL = { recognize: "Recognize cues", analyze: "Analyze cues", prioritize: "Prioritize hypotheses", act: "Take action", evaluate: "Evaluate outcomes" };
+  const TYPE_HINT = { highlight: "Tap all that apply", multi: "Select all that apply", single: "Choose one", matrix: "One choice per row", dropdown: "Choose from each list", rank: "Use the arrows to order" };
 
-  let CASES = [];
-  let S = null; // session state
+  let CASES = (window.CHECKIN_CASES && window.CHECKIN_CASES.cases) || [];
+  let S = null;
 
-  // ---------- utils ----------
-  function esc(s) {
-    return s == null ? "" : String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-  }
+  function esc(s) { return s == null ? "" : String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"); }
   function save() { try { localStorage.setItem(SAVE_KEY, JSON.stringify(S)); } catch (e) {} }
   function loadSaved() { try { return JSON.parse(localStorage.getItem(SAVE_KEY) || "null"); } catch (e) { return null; } }
   function clearSaved() { try { localStorage.removeItem(SAVE_KEY); } catch (e) {} }
   function caseById(id) { return CASES.find((c) => c.id === id); }
 
-  // ---------- CSV: one column definition feeds both the download and csv_row ----------
-  // Rule from the static-form-to-sharepoint pattern: every field quoted
-  // unconditionally, because the flow splits on the '","' boundary.
-  const CSV_COLS = (() => {
-    const cols = ["submitted_at", "name", "role", "orientation_shift", "case_id", "case_title", "minutes"];
-    for (let s = 1; s <= MAX_STAGES; s++) {
-      cols.push(`s${s}_confidence`);
-      for (let q = 1; q <= MAX_Q; q++) cols.push(`s${s}_q${q}`);
-      cols.push(`s${s}_self_rating`);
+  // ---------- scoring ----------
+  function initialResponse(item) {
+    if (item.type === "single") return null;
+    if (item.type === "highlight" || item.type === "multi") return [];
+    if (item.type === "matrix") return item.rows.map(() => null);
+    if (item.type === "dropdown") return item.parts.filter((p) => typeof p !== "string").map(() => null);
+    if (item.type === "rank") { const n = item.options.length; return Array.from({ length: n }, (_, i) => (i + 1) % n).reverse(); } // never starts correct
+    return null;
+  }
+  function answered(item, r) {
+    if (item.type === "single") return r !== null && r !== undefined;
+    if (item.type === "highlight" || item.type === "multi") return r && r.length > 0;
+    if (item.type === "matrix" || item.type === "dropdown") return r && r.every((x) => x !== null);
+    return true;
+  }
+  function scoreItem(item, r) {
+    const flags = [];
+    let pts = 0, max = 0;
+    if (item.type === "highlight" || item.type === "multi") {
+      max = item.options.filter((o) => o.c).length;
+      (r || []).forEach((i) => { const o = item.options[i]; if (o.c) pts++; else pts--; if (o.flag) flags.push(o.flag); });
+      pts = Math.max(0, pts);
+    } else if (item.type === "single") {
+      max = 1;
+      const o = item.options[r];
+      if (o && o.c) pts = 1;
+      if (o && o.flag) flags.push(o.flag);
+    } else if (item.type === "matrix") {
+      max = item.rows.length;
+      item.rows.forEach((row, i) => { if (r[i] === row.a) pts++; });
+    } else if (item.type === "dropdown") {
+      const blanks = item.parts.filter((p) => typeof p !== "string");
+      max = blanks.length;
+      blanks.forEach((b, i) => { if (r[i] === b.a) pts++; });
+    } else if (item.type === "rank") {
+      max = item.options.length;
+      r.forEach((optIdx, pos) => { if (optIdx === pos) pts++; });
     }
-    return cols;
-  })();
-  const COL_LABELS = (() => {
-    const m = { submitted_at: "Submitted at", name: "Name", role: "Role", orientation_shift: "Orientation shift", case_id: "Case", case_title: "Case title", minutes: "Minutes" };
-    for (let s = 1; s <= MAX_STAGES; s++) {
-      m[`s${s}_confidence`] = `Stage ${s} confidence (1-5)`;
-      for (let q = 1; q <= MAX_Q; q++) m[`s${s}_q${q}`] = `Stage ${s} Q${q}`;
-      m[`s${s}_self_rating`] = `Stage ${s} self-rating`;
-    }
-    return m;
-  })();
-  function csvCell(x) { return '"' + String(x == null ? "" : x).replace(/"/g, '""') + '"'; }
-  function csvLine(arr) { return arr.map(csvCell).join(","); }
-  function csvHeader() { return csvLine(CSV_COLS); }
-  function csvRow(d) { return csvLine(CSV_COLS.map((c) => d[c])); }
-
-  function payload() {
-    const c = caseById(S.caseId);
-    const d = {
-      submitted_at: new Date().toISOString(), name: S.name, role: S.role, orientation_shift: S.shift,
-      case_id: c.id, case_title: c.title, minutes: Math.max(1, Math.round((Date.now() - S.startedAt) / 60000)),
-    };
+    return { pts, max, flags };
+  }
+  function tally(c) {
+    const out = { pts: 0, max: 0, steps: {}, stages: [], flags: [], detail: [] };
+    STEPS.forEach((s) => (out.steps[s] = { pts: 0, max: 0 }));
     c.stages.forEach((st, si) => {
       const a = S.stages[si] || {};
-      d[`s${si + 1}_confidence`] = a.confidence || "";
-      st.questions.forEach((_, qi) => { d[`s${si + 1}_q${qi + 1}`] = (a.answers || [])[qi] || ""; });
-      d[`s${si + 1}_self_rating`] = a.self ? SELF[a.self] : "";
+      let sp = 0, sm = 0;
+      st.items.forEach((it) => {
+        const r = (a.resp || {})[it.id];
+        const sc = r === undefined ? { pts: 0, max: scoreItem(it, initialResponse(it)).max, flags: [] } : scoreItem(it, r);
+        sp += sc.pts; sm += sc.max;
+        out.steps[it.step].pts += sc.pts; out.steps[it.step].max += sc.max;
+        sc.flags.forEach((f) => out.flags.push(it.id + ": " + f));
+        out.detail.push(`${it.id} ${sc.pts}/${sc.max}`);
+      });
+      out.stages.push({ pts: sp, max: sm, confidence: a.confidence || "" });
+      out.pts += sp; out.max += sm;
     });
-    CSV_COLS.forEach((k) => { if (d[k] == null) d[k] = ""; }); // every key always present for the flow schema
-    return d;
+    return out;
   }
 
-  // ---------- sending ----------
-  // Power Automate HTTP trigger. Tries a normal JSON POST first so the page
-  // can confirm success. If the browser blocks reading the reply (no CORS
-  // headers from the flow), falls back to a fire-and-forget text/plain POST;
-  // the flow parses either shape with json(string(triggerBody())).
+  // ---------- record (one definition feeds download + flow) ----------
+  const COLS = (() => {
+    const c = ["submitted_at", "name", "role", "orientation_shift", "case_id", "case_title", "minutes", "score", "max_score", "percent"];
+    STEPS.forEach((s) => c.push(s));
+    for (let i = 1; i <= MAX_STAGES; i++) c.push(`s${i}_confidence`, `s${i}_score`);
+    c.push("red_flag_count", "red_flags", "item_detail", "reflection");
+    return c;
+  })();
+  function record() {
+    const c = caseById(S.caseId);
+    const t = tally(c);
+    const d = {
+      submitted_at: new Date().toISOString(), name: S.name, role: S.role, orientation_shift: S.shift,
+      case_id: c.id, case_title: c.title, minutes: String(Math.max(1, Math.round((Date.now() - S.startedAt) / 60000))),
+      score: String(t.pts), max_score: String(t.max), percent: String(t.max ? Math.round((t.pts / t.max) * 100) : 0),
+      red_flag_count: String(t.flags.length), red_flags: t.flags.join("; "), item_detail: t.detail.join("; "), reflection: S.reflection || "",
+    };
+    STEPS.forEach((s) => (d[s] = t.steps[s].max ? `${t.steps[s].pts}/${t.steps[s].max}` : ""));
+    for (let i = 1; i <= MAX_STAGES; i++) {
+      const st = t.stages[i - 1];
+      d[`s${i}_confidence`] = st ? String(st.confidence) : "";
+      d[`s${i}_score`] = st ? `${st.pts}/${st.max}` : "";
+    }
+    COLS.forEach((k) => { if (d[k] == null) d[k] = ""; });
+    return d;
+  }
+  function csvCell(x) { return '"' + String(x == null ? "" : x).replace(/"/g, '""') + '"'; }
+  function csvLine(arr) { return arr.map(csvCell).join(","); }
+
+  // ---------- sending (Power Automate HTTP trigger) ----------
+  // JSON POST first so the page can confirm. If the browser blocks reading the
+  // reply (the flow doesn't answer the CORS pre-check), resend fire-and-forget
+  // as text/plain; the flow parses either with json(string(triggerBody())).
   async function sendToFlow(d) {
     const url = CFG.flowUrl.trim();
     const body = JSON.stringify(Object.assign({ key: CFG.flowKey || "" }, d));
     try {
       const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body });
       if (!res.ok) throw new Error("Flow returned " + res.status);
-      return "confirmed";
     } catch (err) {
-      if (err instanceof TypeError) { // network/CORS: the request may still have gone through
-        await fetch(url, { method: "POST", mode: "no-cors", headers: { "Content-Type": "text/plain" }, body });
-        return "unconfirmed";
-      }
-      throw err;
+      if (!(err instanceof TypeError)) throw err;
+      await fetch(url, { method: "POST", mode: "no-cors", headers: { "Content-Type": "text/plain" }, body });
     }
   }
 
-  async function sendToFormSubmit(d, c) {
-    const body = {};
-    CSV_COLS.forEach((k) => (body[COL_LABELS[k]] = d[k]));
-    body._subject = `${CFG.subjectToken} ${c.id} ${S.name}`;
-    body._template = "table";
-    body._captcha = "false";
-    body.csv_header = csvHeader();
-    // custom sentinels: the flow slices between these, not FormSubmit's markup
-    body.csv_row = "[[CSV]]" + csvRow(d) + "[[/CSV]]";
-    const res = await fetch(`https://formsubmit.co/ajax/${encodeURIComponent(CFG.formSubmitId.trim())}`, {
-      method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify(body),
-    });
-    const json = await res.json().catch(() => ({}));
-    if (!res.ok || String(json.success) === "false") throw new Error(json.message || res.status);
+  // ---------- item rendering ----------
+  function renderItem(item, r, locked) {
+    const name = "it-" + item.id.replace(/\W/g, "");
+    let body = "";
+    if (item.type === "highlight") {
+      body = `<div class="chips">${item.options.map((o, i) => {
+        const on = r.includes(i);
+        const cls = locked ? (o.c && on ? "ok" : !o.c && on ? "bad" : o.c ? "missed" : "") : "";
+        return `<button type="button" class="chip-opt ${on ? "on" : ""} ${cls}" data-i="${i}" ${locked ? "disabled" : ""} aria-pressed="${on}">${esc(o.t)}</button>`;
+      }).join("")}</div>`;
+    } else if (item.type === "multi" || item.type === "single") {
+      const multi = item.type === "multi";
+      body = `<div class="opts">${item.options.map((o, i) => {
+        const on = multi ? r.includes(i) : r === i;
+        const cls = locked ? (o.c && on ? "ok" : !o.c && on ? "bad" : o.c ? "missed" : "") : "";
+        return `<label class="opt ${cls}"><input type="${multi ? "checkbox" : "radio"}" name="${name}" data-i="${i}" ${on ? "checked" : ""} ${locked ? "disabled" : ""}><span>${esc(o.t)}</span>${locked && on && o.flag ? `<em class="flag">Red flag: ${esc(o.flag)}</em>` : ""}</label>`;
+      }).join("")}</div>`;
+    } else if (item.type === "matrix") {
+      body = `<table class="matrix"><thead><tr><th></th>${item.cols.map((c) => `<th>${esc(c)}</th>`).join("")}</tr></thead><tbody>${item.rows.map((row, ri) => `
+        <tr><th scope="row">${esc(row.t)}</th>${item.cols.map((_, ci) => {
+          const on = r[ri] === ci;
+          const cls = locked ? (row.a === ci && on ? "ok" : on ? "bad" : row.a === ci ? "missed" : "") : "";
+          return `<td class="${cls}"><input type="radio" name="${name}-${ri}" data-r="${ri}" data-c="${ci}" aria-label="${esc(item.cols[ci])}" ${on ? "checked" : ""} ${locked ? "disabled" : ""}></td>`;
+        }).join("")}</tr>`).join("")}</tbody></table>`;
+    } else if (item.type === "dropdown") {
+      let bi = -1;
+      body = `<p class="cloze">${item.parts.map((p) => {
+        if (typeof p === "string") return esc(p);
+        bi++;
+        const v = r[bi];
+        const cls = locked ? (v === p.a ? "ok" : "bad") : "";
+        const sel = `<select data-b="${bi}" class="${cls}" ${locked ? "disabled" : ""}><option value="">Select…</option>${p.o.map((o, oi) => `<option value="${oi}" ${v === oi ? "selected" : ""}>${esc(o)}</option>`).join("")}</select>`;
+        return sel + (locked && v !== p.a ? ` <span class="fix">(${esc(p.o[p.a])})</span>` : "");
+      }).join("")}</p>`;
+    } else if (item.type === "rank") {
+      body = `<ol class="rank">${r.map((oi, pos) => {
+        const cls = locked ? (oi === pos ? "ok" : "bad") : "";
+        return `<li class="${cls}"><span>${esc(item.options[oi].t)}</span>${locked ? (oi === pos ? "" : `<small class="fix">Belongs at #${oi + 1}</small>`) : `
+          <span class="rank-btns"><button type="button" data-up="${pos}" ${pos === 0 ? "disabled" : ""} aria-label="Move up">▲</button><button type="button" data-down="${pos}" ${pos === r.length - 1 ? "disabled" : ""} aria-label="Move down">▼</button></span>`}</li>`;
+      }).join("")}</ol>`;
+    }
+    let foot = "";
+    if (locked) {
+      const sc = scoreItem(item, r);
+      foot = `<div class="rationale"><span class="score-pill">${sc.pts} / ${sc.max}</span><span>${esc(item.why)}</span></div>`;
+    }
+    return `<section class="item" data-item="${esc(item.id)}">
+      <div class="item-head"><span class="step-tag">${esc(STEP_LABEL[item.step])}</span><span class="hint">${esc(TYPE_HINT[item.type])}</span></div>
+      <p class="q-text">${esc(item.prompt)}</p>${body}${foot}</section>`;
+  }
+
+  function wireItem(el, item, a) {
+    const r = () => a.resp[item.id];
+    const set = (v) => { a.resp[item.id] = v; save(); };
+    if (item.type === "highlight") {
+      el.querySelectorAll(".chip-opt").forEach((b) => (b.onclick = () => {
+        const i = +b.dataset.i; const cur = r().slice();
+        const k = cur.indexOf(i); if (k > -1) cur.splice(k, 1); else cur.push(i);
+        set(cur); b.classList.toggle("on"); b.setAttribute("aria-pressed", String(cur.includes(i)));
+      }));
+    } else if (item.type === "multi") {
+      el.querySelectorAll("input").forEach((x) => (x.onchange = () => {
+        const i = +x.dataset.i; const cur = r().filter((v) => v !== i); if (x.checked) cur.push(i); set(cur);
+      }));
+    } else if (item.type === "single") {
+      el.querySelectorAll("input").forEach((x) => (x.onchange = () => set(+x.dataset.i)));
+    } else if (item.type === "matrix") {
+      el.querySelectorAll("input").forEach((x) => (x.onchange = () => { const cur = r().slice(); cur[+x.dataset.r] = +x.dataset.c; set(cur); }));
+    } else if (item.type === "dropdown") {
+      el.querySelectorAll("select").forEach((x) => (x.onchange = () => { const cur = r().slice(); cur[+x.dataset.b] = x.value === "" ? null : +x.value; set(cur); }));
+    } else if (item.type === "rank") {
+      const move = (from, to) => { const cur = r().slice(); const [m] = cur.splice(from, 1); cur.splice(to, 0, m); set(cur); renderStage(); };
+      el.querySelectorAll("[data-up]").forEach((b) => (b.onclick = () => move(+b.dataset.up, +b.dataset.up - 1)));
+      el.querySelectorAll("[data-down]").forEach((b) => (b.onclick = () => move(+b.dataset.down, +b.dataset.down + 1)));
+    }
   }
 
   // ---------- screens ----------
@@ -121,41 +224,31 @@
       <section class="hero">
         <div class="eyebrow">${esc(CFG.unit || "")}</div>
         <h1>${esc(CFG.title || "Case Check-In")}</h1>
-        <p class="lede">A case unfolds one stage at a time. For each stage, write what you would think and do, commit your answers, then compare them with what an experienced CTICU nurse would consider. Your answers go to your educator to talk through together. This is a check-in, not a test.</p>
+        <p class="lede">A case unfolds one stage at a time. Answer each question, say how confident you are, then lock your answers to see how you did and why. Your results go to your educator as a starting point for your next conversation. It’s a check-in, not a test.</p>
       </section>
       ${saved && saved.caseId ? `
-        <div class="resume">
-          <span>You have Case ${esc(saved.caseId)} in progress.</span>
-          <button class="btn" id="resume">Resume</button>
-          <button class="btn ghost" id="discard">Start over</button>
-        </div>` : ""}
+        <div class="resume"><span>You have Case ${esc(saved.caseId)} in progress.</span>
+          <button class="btn" id="resume">Resume</button><button class="btn ghost" id="discard">Start over</button></div>` : ""}
       <form class="panel" id="start-form" novalidate>
         <label class="field"><span>Your name</span><input id="f-name" autocomplete="name" required></label>
         <div class="field-row">
           <label class="field"><span>Role</span>
-            <select id="f-role" required><option value="">Choose…</option>${(CFG.roles || []).map((r) => `<option>${esc(r)}</option>`).join("")}</select>
-          </label>
+            <select id="f-role" required><option value="">Choose…</option>${(CFG.roles || []).map((r) => `<option>${esc(r)}</option>`).join("")}</select></label>
           <label class="field"><span>Orientation shift # <em>(optional)</em></span><input id="f-shift" inputmode="numeric"></label>
         </div>
-        <fieldset class="field"><legend>Case</legend>
-          <div class="case-list">
-            ${CASES.map((c, i) => `
-              <label class="case-opt">
-                <input type="radio" name="case" value="${esc(c.id)}" ${i === 0 ? "checked" : ""}>
-                <span class="case-id">${esc(c.id)}</span>
-                <span class="case-text"><strong>${esc(c.title)}</strong><small>${esc(c.concepts)}</small></span>
-              </label>`).join("")}
-          </div>
-        </fieldset>
+        <fieldset class="field"><legend>Case</legend><div class="case-list">
+          ${CASES.map((c, i) => `
+            <label class="case-opt"><input type="radio" name="case" value="${esc(c.id)}" ${i === 0 ? "checked" : ""}>
+              <span class="case-id">${esc(c.id)}</span>
+              <span class="case-text"><strong>${esc(c.title)}</strong><small>${esc(c.concepts)}</small></span></label>`).join("")}
+        </div></fieldset>
         <p class="err" id="start-err" hidden></p>
         <button class="btn primary" type="submit">Start case</button>
       </form>`;
-
     const resume = document.getElementById("resume");
     if (resume) resume.onclick = () => { S = saved; route(); };
     const discard = document.getElementById("discard");
     if (discard) discard.onclick = () => { clearSaved(); renderStart(); };
-
     document.getElementById("start-form").onsubmit = (e) => {
       e.preventDefault();
       const name = document.getElementById("f-name").value.trim();
@@ -163,105 +256,83 @@
       const err = document.getElementById("start-err");
       if (!name || !role) { err.textContent = "Add your name and role to start."; err.hidden = false; return; }
       const caseId = (document.querySelector('input[name="case"]:checked') || {}).value;
-      S = { name, role, shift: document.getElementById("f-shift").value.trim(), caseId, stage: 0, phase: "answer", stages: [], startedAt: Date.now(), sent: false };
+      S = { name, role, shift: document.getElementById("f-shift").value.trim(), caseId, stage: 0, stages: [], startedAt: Date.now(), reflection: "", sent: false };
       save(); route();
     };
   }
 
   function renderStage() {
     const c = caseById(S.caseId);
-    const si = S.stage;
-    const st = c.stages[si];
-    const a = S.stages[si] || (S.stages[si] = { answers: [], confidence: "", self: "" });
-    const committed = S.phase === "reveal";
+    const si = S.stage, st = c.stages[si];
+    const a = S.stages[si] || (S.stages[si] = { resp: {}, confidence: "", committed: false });
+    st.items.forEach((it) => { if (a.resp[it.id] === undefined) a.resp[it.id] = initialResponse(it); });
+    save();
+    const locked = a.committed;
     setProgress(c, si);
-
+    let stageScore = "";
+    if (locked) {
+      let p = 0, m = 0; st.items.forEach((it) => { const s = scoreItem(it, a.resp[it.id]); p += s.pts; m += s.max; });
+      stageScore = `<div class="stage-score">Stage score <strong>${p} / ${m}</strong> · your confidence ${esc(a.confidence)} / 5</div>`;
+    }
     appEl.innerHTML = `
-      <div class="case-head">
-        <div class="eyebrow">Case ${esc(c.id)}</div>
-        <h1>${esc(c.title)}</h1>
-      </div>
+      <div class="case-head"><div class="eyebrow">Case ${esc(c.id)}</div><h1>${esc(c.title)}</h1></div>
       <h2 class="stage-label">${esc(st.label)}</h2>
       <div class="patient-box">${st.show.map((t) => `<p>${esc(t)}</p>`).join("")}</div>
-
-      <ol class="q-list">
-        ${st.questions.map((q, qi) => `
-          <li class="q">
-            <label class="q-text" for="ans-${qi}">${esc(q.q)}</label>
-            ${committed
-              ? `<div class="answer-locked">${esc(a.answers[qi] || "")}</div>
-                 <div class="consider"><span class="consider-label">What an experienced CTICU nurse would consider</span>${esc(q.consider)}</div>`
-              : `<textarea id="ans-${qi}" rows="4" placeholder="What you see, what it means, what you would do, and why">${esc(a.answers[qi] || "")}</textarea>`}
-          </li>`).join("")}
-      </ol>
-
-      ${committed ? `
-        <fieldset class="panel rate">
-          <legend>Compared with that, how did you do on this stage?</legend>
-          ${Object.entries(SELF).map(([k, v]) => `
-            <label class="pill"><input type="radio" name="self" value="${k}" ${a.self === k ? "checked" : ""}><span>${esc(v)}</span></label>`).join("")}
-        </fieldset>
+      ${stageScore}
+      <div class="items">${st.items.map((it) => renderItem(it, a.resp[it.id], locked)).join("")}</div>
+      ${locked ? `
+        <div class="actions"><button class="btn primary" id="next">${si + 1 < c.stages.length ? "Next stage" : "See results"}</button></div>` : `
+        <fieldset class="panel rate"><legend>How confident are you in these answers?</legend>
+          ${[1, 2, 3, 4, 5].map((n) => `<label class="pill"><input type="radio" name="conf" value="${n}" ${String(a.confidence) === String(n) ? "checked" : ""}><span>${n}</span></label>`).join("")}
+          <div class="scale-ends"><span>1 · guessing</span><span>5 · very confident</span></div></fieldset>
         <p class="err" id="stage-err" hidden></p>
-        <div class="actions"><button class="btn primary" id="next">${si + 1 < c.stages.length ? "Next stage" : "Finish case"}</button></div>
-      ` : `
-        <fieldset class="panel rate">
-          <legend>Before you see the expert view: how confident are you in these answers?</legend>
-          ${[1, 2, 3, 4, 5].map((n) => `
-            <label class="pill"><input type="radio" name="conf" value="${n}" ${String(a.confidence) === String(n) ? "checked" : ""}><span>${n}</span></label>`).join("")}
-          <div class="scale-ends"><span>1 · guessing</span><span>5 · very confident</span></div>
-        </fieldset>
-        <p class="err" id="stage-err" hidden></p>
-        <div class="actions"><button class="btn primary" id="commit">Commit answers</button><span class="hint">Answers lock when you commit.</span></div>
-      `}`;
+        <div class="actions"><button class="btn primary" id="commit">Lock answers</button><span class="hint">You’ll see the answers and why once you lock.</span></div>`}`;
 
-    if (!committed) {
-      st.questions.forEach((_, qi) => {
-        const ta = document.getElementById(`ans-${qi}`);
-        ta.oninput = () => { a.answers[qi] = ta.value; save(); };
-      });
-      document.querySelectorAll('input[name="conf"]').forEach((r) => (r.onchange = () => { a.confidence = r.value; save(); }));
+    if (!locked) {
+      st.items.forEach((it) => wireItem(appEl.querySelector(`[data-item="${CSS.escape(it.id)}"]`), it, a));
+      appEl.querySelectorAll('input[name="conf"]').forEach((x) => (x.onchange = () => { a.confidence = x.value; save(); }));
       document.getElementById("commit").onclick = () => {
-        const min = CFG.minAnswerChars || 15;
-        const short = st.questions.findIndex((_, qi) => (a.answers[qi] || "").trim().length < min);
         const err = document.getElementById("stage-err");
-        if (short >= 0) { err.textContent = `Question ${short + 1} needs a fuller answer before you commit.`; err.hidden = false; document.getElementById(`ans-${short}`).focus(); return; }
-        if (!a.confidence) { err.textContent = "Rate your confidence before you commit."; err.hidden = false; return; }
-        S.phase = "reveal"; save(); renderStage(); window.scrollTo(0, 0);
+        const miss = st.items.findIndex((it) => !answered(it, a.resp[it.id]));
+        if (miss > -1) { err.textContent = `Question ${miss + 1} still needs an answer.`; err.hidden = false; appEl.querySelectorAll(".item")[miss].scrollIntoView({ block: "center" }); return; }
+        if (!a.confidence) { err.textContent = "Rate your confidence before you lock."; err.hidden = false; return; }
+        a.committed = true; save(); renderStage(); window.scrollTo(0, 0);
       };
     } else {
-      document.querySelectorAll('input[name="self"]').forEach((r) => (r.onchange = () => { a.self = r.value; save(); }));
-      document.getElementById("next").onclick = () => {
-        if (!a.self) { const err = document.getElementById("stage-err"); err.textContent = "Rate how you did before moving on."; err.hidden = false; return; }
-        S.stage += 1; S.phase = "answer"; save(); route(); window.scrollTo(0, 0);
-      };
+      document.getElementById("next").onclick = () => { S.stage += 1; save(); route(); window.scrollTo(0, 0); };
     }
   }
 
   function renderDone() {
     const c = caseById(S.caseId);
     setProgress(c, c.stages.length);
-    const live = !!((CFG.flowUrl || "").trim() || (CFG.formSubmitId || "").trim());
+    const t = tally(c);
+    const pct = t.max ? Math.round((t.pts / t.max) * 100) : 0;
+    const live = !!(CFG.flowUrl || "").trim();
     appEl.innerHTML = `
-      <div class="case-head">
-        <div class="eyebrow">Case ${esc(c.id)} complete</div>
-        <h1>${esc(c.title)}</h1>
-      </div>
+      <div class="case-head"><div class="eyebrow">Case ${esc(c.id)} complete</div><h1>${esc(c.title)}</h1></div>
       <div class="panel summary">
-        ${c.stages.map((st, si) => {
-          const a = S.stages[si] || {};
-          return `<div class="sum-row"><span>${esc(st.label)}</span><span>Confidence ${esc(a.confidence)} / 5</span><span>${esc(SELF[a.self] || "")}</span></div>`;
-        }).join("")}
+        <div class="big-score"><strong>${t.pts} / ${t.max}</strong><span>${pct}%</span></div>
+        <h3>By clinical judgment step</h3>
+        ${STEPS.filter((s) => t.steps[s].max).map((s) => `<div class="sum-row"><span>${esc(STEP_LABEL[s])}</span><span>${t.steps[s].pts} / ${t.steps[s].max}</span></div>`).join("")}
+        <h3>By stage</h3>
+        ${c.stages.map((st, i) => `<div class="sum-row"><span>${esc(st.label)}</span><span>${t.stages[i].pts} / ${t.stages[i].max} · confidence ${esc(t.stages[i].confidence)}/5</span></div>`).join("")}
+        ${t.flags.length ? `<h3 class="flag-h">Red flags to talk through</h3><ul class="flag-list">${t.flags.map((f) => `<li>${esc(f)}</li>`).join("")}</ul>` : ""}
       </div>
+      <label class="field"><span>Anything you’d do differently next shift? <em>(optional, not scored)</em></span>
+        <textarea id="reflect" rows="3">${esc(S.reflection || "")}</textarea></label>
       <div class="actions">
         ${live ? `<button class="btn primary" id="send" ${S.sent ? "disabled" : ""}>${S.sent ? "Sent to educator" : "Send to my educator"}</button>` : ""}
-        <button class="btn" id="download">Download my answers</button>
+        <button class="btn" id="download">Download my results</button>
         <button class="btn ghost" id="again">Do another case</button>
       </div>
-      <p class="status" id="send-status">${S.sent ? "Sent. Your educator will review it with you." : live ? "" : "Sending isn't set up on this page yet. Download your answers and give them to your educator."}</p>
-      <p class="after">Review the concepts from this case on the <a href="${esc(CFG.hubPathwayUrl)}" target="_blank" rel="noopener">CTICU Core Pathway</a>. Hub cards used here: ${esc(c.hubCards)}</p>`;
+      <p class="status" id="send-status">${S.sent ? "Sent. Your educator will review it with you." : live ? "" : "Sending isn’t set up on this page yet. Download your results and give them to your educator."}</p>
+      <p class="after">Review this case’s concepts on the <a href="${esc(CFG.hubPathwayUrl)}" target="_blank" rel="noopener">CTICU Core Pathway</a>. Hub cards: ${esc(c.hubCards)}</p>`;
 
+    document.getElementById("reflect").oninput = (e) => { S.reflection = e.target.value; save(); };
     document.getElementById("download").onclick = () => {
-      const blob = new Blob([csvHeader() + "\r\n" + csvRow(payload()) + "\r\n"], { type: "text/csv" });
+      const d = record();
+      const blob = new Blob([csvLine(COLS) + "\r\n" + csvLine(COLS.map((k) => d[k])) + "\r\n"], { type: "text/csv" });
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = url; link.download = `case-${c.id}-${S.name.replace(/\W+/g, "-")}.csv`;
@@ -273,19 +344,14 @@
     if (send) send.onclick = async () => {
       const status = document.getElementById("send-status");
       send.disabled = true; status.textContent = "Sending…";
-      const d = payload();
       try {
-        if ((CFG.flowUrl || "").trim()) {
-          await sendToFlow(d);
-        } else {
-          await sendToFormSubmit(d, c);
-        }
+        await sendToFlow(record());
         S.sent = true; save();
         send.textContent = "Sent to educator";
         status.textContent = "Sent. Your educator will review it with you.";
       } catch (err) {
         send.disabled = false;
-        status.textContent = "That didn't send. Download your answers and give them to your educator.";
+        status.textContent = "That didn’t send. Download your results and give them to your educator.";
         console.error(err);
       }
     };
@@ -299,7 +365,6 @@
     renderStage();
   }
 
-  CASES = (window.CHECKIN_CASES && window.CHECKIN_CASES.cases) || [];
   if (CASES.length) renderStart();
   else appEl.innerHTML = `<p class="err">Couldn't load the cases. Check that cases.js is next to index.html, then refresh.</p>`;
 })();
