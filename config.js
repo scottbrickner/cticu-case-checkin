@@ -4,14 +4,18 @@ window.CHECKIN_CONFIG = {
   title: "CTICU Case Check-In",
   unit: "5 West CVICU",
 
-  // FormSubmit form ID (the random string from the activation email).
-  // Leave "" until activated: the page then runs in local mode, and the
-  // learner can only download their answers. A stale or wrong ID fails
-  // silently into local mode, so keep this in sync with the device copy.
-  formSubmitId: "",
+  // Power Automate "When an HTTP request is received" URL (Who can trigger:
+  // Anyone). Leave "" until the flow exists: the page then runs in local
+  // mode and learners can only download their answers.
+  flowUrl: "",
 
-  // Subject token the Power Automate trigger filters on. Keep it unique
-  // across all FormSubmit forms (no em-dashes or other punctuation).
+  // Shared key the flow checks before it creates a list item. It sits in
+  // public page source, so it only filters out junk; it is not security.
+  // Must match the value in the flow's Condition step.
+  flowKey: "5W-CASE-CHECKIN",
+
+  // Legacy FormSubmit route (unused when flowUrl is set).
+  formSubmitId: "",
   subjectToken: "CTICU CASE CHECKIN",
 
   // Shown on the start screen as the role choices.

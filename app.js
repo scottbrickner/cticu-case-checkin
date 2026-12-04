@@ -65,7 +65,45 @@
       st.questions.forEach((_, qi) => { d[`s${si + 1}_q${qi + 1}`] = (a.answers || [])[qi] || ""; });
       d[`s${si + 1}_self_rating`] = a.self ? SELF[a.self] : "";
     });
+    CSV_COLS.forEach((k) => { if (d[k] == null) d[k] = ""; }); // every key always present for the flow schema
     return d;
+  }
+
+  // ---------- sending ----------
+  // Power Automate HTTP trigger. Tries a normal JSON POST first so the page
+  // can confirm success. If the browser blocks reading the reply (no CORS
+  // headers from the flow), falls back to a fire-and-forget text/plain POST;
+  // the flow parses either shape with json(string(triggerBody())).
+  async function sendToFlow(d) {
+    const url = CFG.flowUrl.trim();
+    const body = JSON.stringify(Object.assign({ key: CFG.flowKey || "" }, d));
+    try {
+      const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body });
+      if (!res.ok) throw new Error("Flow returned " + res.status);
+      return "confirmed";
+    } catch (err) {
+      if (err instanceof TypeError) { // network/CORS: the request may still have gone through
+        await fetch(url, { method: "POST", mode: "no-cors", headers: { "Content-Type": "text/plain" }, body });
+        return "unconfirmed";
+      }
+      throw err;
+    }
+  }
+
+  async function sendToFormSubmit(d, c) {
+    const body = {};
+    CSV_COLS.forEach((k) => (body[COL_LABELS[k]] = d[k]));
+    body._subject = `${CFG.subjectToken} ${c.id} ${S.name}`;
+    body._template = "table";
+    body._captcha = "false";
+    body.csv_header = csvHeader();
+    // custom sentinels: the flow slices between these, not FormSubmit's markup
+    body.csv_row = "[[CSV]]" + csvRow(d) + "[[/CSV]]";
+    const res = await fetch(`https://formsubmit.co/ajax/${encodeURIComponent(CFG.formSubmitId.trim())}`, {
+      method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify(body),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok || String(json.success) === "false") throw new Error(json.message || res.status);
   }
 
   // ---------- screens ----------
@@ -202,7 +240,7 @@
   function renderDone() {
     const c = caseById(S.caseId);
     setProgress(c, c.stages.length);
-    const live = !!(CFG.formSubmitId || "").trim();
+    const live = !!((CFG.flowUrl || "").trim() || (CFG.formSubmitId || "").trim());
     appEl.innerHTML = `
       <div class="case-head">
         <div class="eyebrow">Case ${esc(c.id)} complete</div>
@@ -236,20 +274,12 @@
       const status = document.getElementById("send-status");
       send.disabled = true; status.textContent = "Sending…";
       const d = payload();
-      const body = {};
-      CSV_COLS.forEach((k) => (body[COL_LABELS[k]] = d[k]));
-      body._subject = `${CFG.subjectToken} ${c.id} ${S.name}`;
-      body._template = "table";
-      body._captcha = "false";
-      body.csv_header = csvHeader();
-      // custom sentinels: the flow slices between these, not FormSubmit's markup
-      body.csv_row = "[[CSV]]" + csvRow(d) + "[[/CSV]]";
       try {
-        const res = await fetch(`https://formsubmit.co/ajax/${encodeURIComponent(CFG.formSubmitId.trim())}`, {
-          method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify(body),
-        });
-        const json = await res.json().catch(() => ({}));
-        if (!res.ok || String(json.success) === "false") throw new Error(json.message || res.status);
+        if ((CFG.flowUrl || "").trim()) {
+          await sendToFlow(d);
+        } else {
+          await sendToFormSubmit(d, c);
+        }
         S.sent = true; save();
         send.textContent = "Sent to educator";
         status.textContent = "Sent. Your educator will review it with you.";
