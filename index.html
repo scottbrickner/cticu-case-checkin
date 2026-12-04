@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CTICU Case Check-In</title>
+  <meta name="robots" content="noindex, nofollow, noarchive">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><rect width=%22100%22 height=%22100%22 rx=%2218%22 fill=%22%23990000%22/><text x=%2250%22 y=%2266%22 font-size=%2252%22 font-family=%22Georgia,serif%22 font-weight=%22700%22 fill=%22%23fff%22 text-anchor=%22middle%22>CC</text></svg>">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Source+Sans+3:ital,wght@0,400;0,600;0,700;0,900;1,400&family=Montserrat:wght@700;800&display=swap" rel="stylesheet">
+  <!-- bump ?v=N on every change: GitHub Pages caches aggressively -->
+  <link rel="stylesheet" href="style.css?v=1">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <span class="mark">CC</span>
+      <span class="wordmark" id="wordmark">CTICU <strong>Case Check-In</strong></span>
+      <span class="progress-text" id="progress-text"></span>
+    </div>
+    <div class="stage-bar"><span id="stage-bar-fill"></span></div>
+  </header>
+
+  <main id="app" role="main"></main>
+
+  <footer class="site-footer">
+    Training cases for learning and check-ins. Values are teaching values; at the bedside, the patient’s orders and Keck policy govern.
+  </footer>
+
+  <script src="config.js?v=2"></script>
+  <script src="cases.js?v=3"></script>
+  <script src="app.js?v=2"></script>
+</body>
+</html>
