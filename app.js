@@ -18,7 +18,36 @@
   const STEP_LABEL = { recognize: "Recognize cues", analyze: "Analyze cues", prioritize: "Prioritize hypotheses", act: "Take action", evaluate: "Evaluate outcomes" };
   const TYPE_HINT = { highlight: "Tap all that apply", multi: "Select all that apply", single: "Choose one", matrix: "One choice per row", dropdown: "Choose from each list", rank: "Use the arrows to order" };
 
-  let CASES = (window.CHECKIN_CASES && window.CHECKIN_CASES.cases) || [];
+  // ---------- library loading ----------
+  // Case files call CHECKIN_ADD(caseObject). The registry says which files exist;
+  // ?cases=G,H,P1 picks an assignment, otherwise every listed entry loads.
+  // ?tier=advanced shows items tagged for that tier (hook for later; core is default).
+  const REG = window.CHECKIN_REGISTRY || [];
+  const PARAMS = new URLSearchParams(location.search);
+  const ASSIGNED = (PARAMS.get("cases") || "").split(",").map((x) => x.trim().toUpperCase()).filter(Boolean);
+  const TIERS = ["core"].concat((PARAMS.get("tier") || "").split(",").map((x) => x.trim().toLowerCase()).filter(Boolean));
+  let CASES = [];
+  window.CHECKIN_ADD = (c) => { if (!CASES.some((x) => x.id === c.id)) CASES.push(c); };
+  function regEntry(id) { return REG.find((r) => r.id === id); }
+  function loadScript(src) {
+    return new Promise((ok, fail) => {
+      const s = document.createElement("script");
+      s.src = src; s.onload = ok; s.onerror = () => fail(new Error("Couldn't load " + src));
+      document.head.appendChild(s);
+    });
+  }
+  async function loadCases() {
+    const saved = loadSaved();
+    let ids = ASSIGNED.length ? ASSIGNED.filter((id) => regEntry(id)) : REG.filter((r) => r.listed).map((r) => r.id);
+    if (saved && saved.caseId && regEntry(saved.caseId) && !ids.includes(saved.caseId) && !ASSIGNED.length) ids.push(saved.caseId);
+    await Promise.all(ids.map((id) => { const r = regEntry(id); return loadScript(`${r.file}?v=${r.v || 1}`); }));
+    CASES = ids.map((id) => CASES.find((c) => c.id === id)).filter(Boolean);
+    CASES.forEach((c) => { const r = regEntry(c.id); c.kind = c.kind || r.kind || "case"; c.minutes = c.minutes || r.minutes; });
+  }
+  function itemsOf(st) { return st.items.filter((it) => TIERS.includes(it.tier || "core")); }
+  function isPractice(c) { return c && c.kind === "practice"; }
+  function label(c) { return isPractice(c) ? c.title : `Case ${c.id}`; }
+
   let S = null;
 
   function esc(s) { return s == null ? "" : String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"); }
@@ -73,7 +102,7 @@
     c.stages.forEach((st, si) => {
       const a = S.stages[si] || {};
       let sp = 0, sm = 0;
-      st.items.forEach((it) => {
+      itemsOf(st).forEach((it) => {
         const r = (a.resp || {})[it.id];
         const sc = r === undefined ? { pts: 0, max: scoreItem(it, initialResponse(it)).max, flags: [] } : scoreItem(it, r);
         sp += sc.pts; sm += sc.max;
@@ -213,7 +242,8 @@
   function setProgress(c, si) {
     if (!c) { progressText.textContent = ""; barFill.style.width = "0"; return; }
     const total = c.stages.length;
-    progressText.textContent = si >= total ? `Case ${c.id} · done` : `Case ${c.id} · Stage ${si + 1} of ${total}`;
+    const tag = isPractice(c) ? c.id : `Case ${c.id}`;
+    progressText.textContent = si >= total ? `${tag} · done` : total > 1 ? `${tag} · Stage ${si + 1} of ${total}` : tag;
     barFill.style.width = Math.round((Math.min(si, total) / total) * 100) + "%";
   }
 
@@ -227,7 +257,7 @@
         <p class="lede">A case unfolds one stage at a time. Answer each question, say how confident you are, then lock your answers to see how you did and why. Your results go to your educator as a starting point for your next conversation. It’s a check-in, not a test.</p>
       </section>
       ${saved && saved.caseId ? `
-        <div class="resume"><span>You have Case ${esc(saved.caseId)} in progress.</span>
+        <div class="resume"><span>You have ${esc((caseById(saved.caseId) && label(caseById(saved.caseId))) || "Case " + saved.caseId)} in progress.</span>
           <button class="btn" id="resume">Resume</button><button class="btn ghost" id="discard">Start over</button></div>` : ""}
       <form class="panel" id="start-form" novalidate>
         <label class="field"><span>Your name</span><input id="f-name" autocomplete="name" required></label>
@@ -240,7 +270,7 @@
           ${CASES.map((c, i) => `
             <label class="case-opt"><input type="radio" name="case" value="${esc(c.id)}" ${i === 0 ? "checked" : ""}>
               <span class="case-id">${esc(c.id)}</span>
-              <span class="case-text"><strong>${esc(c.title)}</strong><small>${esc(c.concepts)}</small></span></label>`).join("")}
+              <span class="case-text"><strong>${esc(c.title)}</strong><small>${esc(c.concepts || "")}${c.minutes ? ` · about ${esc(c.minutes)} min` : ""}</small></span></label>`).join("")}
         </div></fieldset>
         <p class="err" id="start-err" hidden></p>
         <button class="btn primary" type="submit">Start case</button>
@@ -261,25 +291,45 @@
     };
   }
 
+  // Through-line: facts that stay true for the whole case (case.through) plus
+  // anything earlier stages asked to keep (stage.keep). Pinned under the top bar;
+  // open on wide screens, collapsed to one line on phones.
+  function throughLine(c, si) {
+    const lines = (c.through || []).concat(...c.stages.slice(0, si).map((s) => s.keep || []));
+    if (!lines.length) return "";
+    const wide = window.matchMedia("(min-width: 720px)").matches;
+    const openPref = S && typeof S.thruOpen === "boolean" ? S.thruOpen : wide;
+    return `<details class="thru" id="thru" ${openPref ? "open" : ""}>
+      <summary><span class="thru-k">Patient</span><span class="thru-s">${esc(lines[0])}</span></summary>
+      <ul>${lines.slice(1).map((t) => `<li>${esc(t)}</li>`).join("")}</ul></details>`;
+  }
+  function wireThrough() {
+    const d = document.getElementById("thru");
+    if (d) d.addEventListener("toggle", () => { S.thruOpen = d.open; save(); });
+    const tb = document.querySelector(".topbar");
+    if (tb) document.documentElement.style.setProperty("--topbar-h", tb.offsetHeight + "px");
+  }
+
   function renderStage() {
     const c = caseById(S.caseId);
     const si = S.stage, st = c.stages[si];
     const a = S.stages[si] || (S.stages[si] = { resp: {}, confidence: "", committed: false });
-    st.items.forEach((it) => { if (a.resp[it.id] === undefined) a.resp[it.id] = initialResponse(it); });
+    itemsOf(st).forEach((it) => { if (a.resp[it.id] === undefined) a.resp[it.id] = initialResponse(it); });
     save();
     const locked = a.committed;
     setProgress(c, si);
     let stageScore = "";
     if (locked) {
-      let p = 0, m = 0; st.items.forEach((it) => { const s = scoreItem(it, a.resp[it.id]); p += s.pts; m += s.max; });
+      let p = 0, m = 0; itemsOf(st).forEach((it) => { const s = scoreItem(it, a.resp[it.id]); p += s.pts; m += s.max; });
       stageScore = `<div class="stage-score">Stage score <strong>${p} / ${m}</strong> · your confidence ${esc(a.confidence)} / 5</div>`;
     }
     appEl.innerHTML = `
-      <div class="case-head"><div class="eyebrow">Case ${esc(c.id)}</div><h1>${esc(c.title)}</h1></div>
+      ${throughLine(c, si)}
+      <div class="case-head"><div class="eyebrow">${esc(label(c))}</div><h1>${esc(c.title)}</h1></div>
       <h2 class="stage-label">${esc(st.label)}</h2>
-      <div class="patient-box">${st.show.map((t) => `<p>${esc(t)}</p>`).join("")}</div>
+      ${(st.show || []).length ? `<div class="patient-box">${st.show.map((t) => `<p>${esc(t)}</p>`).join("")}</div>` : ""}
       ${stageScore}
-      <div class="items">${st.items.map((it) => renderItem(it, a.resp[it.id], locked)).join("")}</div>
+      <div class="items">${itemsOf(st).map((it) => renderItem(it, a.resp[it.id], locked)).join("")}</div>
       ${locked ? `
         <div class="actions"><button class="btn primary" id="next">${si + 1 < c.stages.length ? "Next stage" : "See results"}</button></div>` : `
         <fieldset class="panel rate"><legend>How confident are you in these answers?</legend>
@@ -288,12 +338,13 @@
         <p class="err" id="stage-err" hidden></p>
         <div class="actions"><button class="btn primary" id="commit">Lock answers</button><span class="hint">You’ll see the answers and why once you lock.</span></div>`}`;
 
+    wireThrough();
     if (!locked) {
-      st.items.forEach((it) => wireItem(appEl.querySelector(`[data-item="${CSS.escape(it.id)}"]`), it, a));
+      itemsOf(st).forEach((it) => wireItem(appEl.querySelector(`[data-item="${CSS.escape(it.id)}"]`), it, a));
       appEl.querySelectorAll('input[name="conf"]').forEach((x) => (x.onchange = () => { a.confidence = x.value; save(); }));
       document.getElementById("commit").onclick = () => {
         const err = document.getElementById("stage-err");
-        const miss = st.items.findIndex((it) => !answered(it, a.resp[it.id]));
+        const miss = itemsOf(st).findIndex((it) => !answered(it, a.resp[it.id]));
         if (miss > -1) { err.textContent = `Question ${miss + 1} still needs an answer.`; err.hidden = false; appEl.querySelectorAll(".item")[miss].scrollIntoView({ block: "center" }); return; }
         if (!a.confidence) { err.textContent = "Rate your confidence before you lock."; err.hidden = false; return; }
         a.committed = true; save(); renderStage(); window.scrollTo(0, 0);
@@ -310,7 +361,7 @@
     const pct = t.max ? Math.round((t.pts / t.max) * 100) : 0;
     const live = !!(CFG.flowUrl || "").trim();
     appEl.innerHTML = `
-      <div class="case-head"><div class="eyebrow">Case ${esc(c.id)} complete</div><h1>${esc(c.title)}</h1></div>
+      <div class="case-head"><div class="eyebrow">${esc(label(c))} complete</div><h1>${esc(c.title)}</h1></div>
       <div class="panel summary">
         <div class="big-score"><strong>${t.pts} / ${t.max}</strong><span>${pct}%</span></div>
         <h3>By clinical judgment step</h3>
@@ -327,7 +378,7 @@
         <button class="btn ghost" id="again">Do another case</button>
       </div>
       <p class="status" id="send-status">${S.sent ? "Sent. Your educator will review it with you." : live ? "" : "Sending isn’t set up on this page yet. Download your results and give them to your educator."}</p>
-      <p class="after">Review this case’s concepts on the <a href="${esc(CFG.hubPathwayUrl)}" target="_blank" rel="noopener">CTICU Core Pathway</a>. Hub cards: ${esc(c.hubCards)}</p>`;
+      ${c.review ? `<p class="after">${esc(c.review)}</p>` : c.hubCards ? `<p class="after">Review this case’s concepts on the <a href="${esc(CFG.hubPathwayUrl)}" target="_blank" rel="noopener">CTICU Core Pathway</a>. Hub cards: ${esc(c.hubCards)}</p>` : ""}`;
 
     document.getElementById("reflect").oninput = (e) => { S.reflection = e.target.value; save(); };
     document.getElementById("download").onclick = () => {
@@ -365,6 +416,15 @@
     renderStage();
   }
 
-  if (CASES.length) renderStart();
-  else appEl.innerHTML = `<p class="err">Couldn't load the cases. Check that cases.js is next to index.html, then refresh.</p>`;
+  loadCases()
+    .then(() => {
+      if (!CASES.length) throw new Error(ASSIGNED.length ? "No cases match this link: " + ASSIGNED.join(", ") : "No cases listed");
+      const saved = loadSaved();
+      if (saved && saved.caseId && !caseById(saved.caseId)) clearSaved();
+      renderStart();
+    })
+    .catch((err) => {
+      console.error(err);
+      appEl.innerHTML = `<p class="err">Couldn't load the cases (${esc(err.message)}). Check the link with your educator, then refresh.</p>`;
+    });
 })();
