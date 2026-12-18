@@ -16,6 +16,9 @@
   const MAX_STAGES = 3;
   const STEPS = ["recognize", "analyze", "prioritize", "act", "evaluate"];
   const STEP_LABEL = { recognize: "Recognize cues", analyze: "Analyze cues", prioritize: "Prioritize hypotheses", act: "Take action", evaluate: "Evaluate outcomes" };
+  // Practice sets rate confidence per question instead of per stage.
+  const ICONF = [["sure", "Sure"], ["think", "Think so"], ["guess", "Guessing"]];
+  const ICONF_LABEL = { sure: "Sure", think: "Think so", guess: "Guessing" };
   const TYPE_HINT = { highlight: "Tap all that apply", multi: "Select all that apply", single: "Choose one", matrix: "One choice per row", dropdown: "Choose from each list", rank: "Use the arrows to order" };
 
   // ---------- library loading ----------
@@ -97,7 +100,8 @@
     return { pts, max, flags };
   }
   function tally(c) {
-    const out = { pts: 0, max: 0, steps: {}, stages: [], flags: [], detail: [] };
+    const out = { pts: 0, max: 0, steps: {}, stages: [], flags: [], detail: [], cal: { sure: { r: [], w: [] }, think: { r: [], w: [] }, guess: { r: [], w: [] } } };
+    const practice = isPractice(c);
     STEPS.forEach((s) => (out.steps[s] = { pts: 0, max: 0 }));
     c.stages.forEach((st, si) => {
       const a = S.stages[si] || {};
@@ -108,7 +112,9 @@
         sp += sc.pts; sm += sc.max;
         out.steps[it.step].pts += sc.pts; out.steps[it.step].max += sc.max;
         sc.flags.forEach((f) => out.flags.push(it.id + ": " + f));
-        out.detail.push(`${it.id} ${sc.pts}/${sc.max}`);
+        const ic = practice ? ((a.iconf || {})[it.id] || "") : "";
+        out.detail.push(`${it.id} ${sc.pts}/${sc.max}` + (ic ? ` ${ic}` : ""));
+        if (ic) out.cal[ic][sc.pts === sc.max ? "r" : "w"].push(it);
       });
       out.stages.push({ pts: sp, max: sm, confidence: a.confidence || "" });
       out.pts += sp; out.max += sm;
@@ -121,7 +127,7 @@
     const c = ["submitted_at", "name", "role", "orientation_shift", "case_id", "case_title", "minutes", "score", "max_score", "percent"];
     STEPS.forEach((s) => c.push(s));
     for (let i = 1; i <= MAX_STAGES; i++) c.push(`s${i}_confidence`, `s${i}_score`);
-    c.push("red_flag_count", "red_flags", "item_detail", "reflection");
+    c.push("red_flag_count", "red_flags", "item_detail", "sure_wrong", "reflection");
     return c;
   })();
   function record() {
@@ -131,7 +137,8 @@
       submitted_at: new Date().toISOString(), name: S.name, role: S.role, orientation_shift: S.shift,
       case_id: c.id, case_title: c.title, minutes: String(Math.max(1, Math.round((Date.now() - S.startedAt) / 60000))),
       score: String(t.pts), max_score: String(t.max), percent: String(t.max ? Math.round((t.pts / t.max) * 100) : 0),
-      red_flag_count: String(t.flags.length), red_flags: t.flags.join("; "), item_detail: t.detail.join("; "), reflection: S.reflection || "",
+      red_flag_count: String(t.flags.length), red_flags: t.flags.join("; "), item_detail: t.detail.join("; "),
+      sure_wrong: isPractice(c) ? String(t.cal.sure.w.length) : "", reflection: S.reflection || "",
     };
     STEPS.forEach((s) => (d[s] = t.steps[s].max ? `${t.steps[s].pts}/${t.steps[s].max}` : ""));
     for (let i = 1; i <= MAX_STAGES; i++) {
@@ -162,7 +169,8 @@
   }
 
   // ---------- item rendering ----------
-  function renderItem(item, r, locked) {
+  function renderItem(item, r, locked, ic) {
+    // ic is undefined for cases; "" or sure/think/guess for practice sets.
     const name = "it-" + item.id.replace(/\W/g, "");
     let body = "";
     if (item.type === "highlight") {
@@ -205,7 +213,16 @@
     let foot = "";
     if (locked) {
       const sc = scoreItem(item, r);
-      foot = `<div class="rationale"><span class="score-pill">${sc.pts} / ${sc.max}</span><span>${esc(item.why)}</span></div>`;
+      const right = sc.pts === sc.max;
+      const calTag = ic === undefined ? "" : ic === "sure" && !right ? `<span class="cal-tag warn">Sure, but missed: review first</span>`
+        : ic === "guess" && right ? `<span class="cal-tag lucky">Guessed right: review anyway</span>`
+        : ic === "think" && !right ? `<span class="cal-tag">Thought so, missed</span>` : "";
+      const said = ic ? `<span class="said">You said: ${esc(ICONF_LABEL[ic])}</span>` : "";
+      foot = `<div class="rationale"><span class="score-pill">${sc.pts} / ${sc.max}</span><span>${said}${calTag}${esc(item.why)}</span></div>`;
+    } else if (ic !== undefined) {
+      const nm = "ic-" + item.id.replace(/\W/g, "");
+      foot = `<div class="iconf" role="radiogroup" aria-label="How sure are you?"><span class="iconf-q">How sure are you?</span>${ICONF.map(([v, l]) =>
+        `<label class="pill sm"><input type="radio" name="${nm}" value="${v}" ${ic === v ? "checked" : ""}><span>${l}</span></label>`).join("")}</div>`;
     }
     return `<section class="item" data-item="${esc(item.id)}">
       <div class="item-head"><span class="step-tag">${esc(STEP_LABEL[item.step])}</span><span class="hint">${esc(TYPE_HINT[item.type])}</span></div>
@@ -314,6 +331,9 @@
     const c = caseById(S.caseId);
     const si = S.stage, st = c.stages[si];
     const a = S.stages[si] || (S.stages[si] = { resp: {}, confidence: "", committed: false });
+    const practice = isPractice(c);
+    if (practice && !a.iconf) a.iconf = {};
+    const icOf = (it) => (practice ? a.iconf[it.id] || "" : undefined);
     itemsOf(st).forEach((it) => { if (a.resp[it.id] === undefined) a.resp[it.id] = initialResponse(it); });
     save();
     const locked = a.committed;
@@ -321,7 +341,7 @@
     let stageScore = "";
     if (locked) {
       let p = 0, m = 0; itemsOf(st).forEach((it) => { const s = scoreItem(it, a.resp[it.id]); p += s.pts; m += s.max; });
-      stageScore = `<div class="stage-score">Stage score <strong>${p} / ${m}</strong> · your confidence ${esc(a.confidence)} / 5</div>`;
+      stageScore = `<div class="stage-score">${practice ? "Score" : "Stage score"} <strong>${p} / ${m}</strong>${practice ? "" : ` · your confidence ${esc(a.confidence)} / 5`}</div>`;
     }
     appEl.innerHTML = `
       ${throughLine(c, si)}
@@ -329,9 +349,11 @@
       <h2 class="stage-label">${esc(st.label)}</h2>
       ${(st.show || []).length ? `<div class="patient-box">${st.show.map((t) => `<p>${esc(t)}</p>`).join("")}</div>` : ""}
       ${stageScore}
-      <div class="items">${itemsOf(st).map((it) => renderItem(it, a.resp[it.id], locked)).join("")}</div>
+      <div class="items">${itemsOf(st).map((it) => renderItem(it, a.resp[it.id], locked, icOf(it))).join("")}</div>
       ${locked ? `
-        <div class="actions"><button class="btn primary" id="next">${si + 1 < c.stages.length ? "Next stage" : "See results"}</button></div>` : `
+        <div class="actions"><button class="btn primary" id="next">${si + 1 < c.stages.length ? "Next stage" : "See results"}</button></div>` : practice ? `
+        <p class="err" id="stage-err" hidden></p>
+        <div class="actions"><button class="btn primary" id="commit">Lock answers</button><span class="hint">Answer and rate each question. You’ll see the answers and why once you lock.</span></div>` : `
         <fieldset class="panel rate"><legend>How confident are you in these answers?</legend>
           ${[1, 2, 3, 4, 5].map((n) => `<label class="pill"><input type="radio" name="conf" value="${n}" ${String(a.confidence) === String(n) ? "checked" : ""}><span>${n}</span></label>`).join("")}
           <div class="scale-ends"><span>1 · guessing</span><span>5 · very confident</span></div></fieldset>
@@ -341,17 +363,40 @@
     wireThrough();
     if (!locked) {
       itemsOf(st).forEach((it) => wireItem(appEl.querySelector(`[data-item="${CSS.escape(it.id)}"]`), it, a));
+      if (practice) itemsOf(st).forEach((it) => {
+        const nm = "ic-" + it.id.replace(/\W/g, "");
+        appEl.querySelectorAll(`input[name="${nm}"]`).forEach((x) => (x.onchange = () => { a.iconf[it.id] = x.value; save(); }));
+      });
       appEl.querySelectorAll('input[name="conf"]').forEach((x) => (x.onchange = () => { a.confidence = x.value; save(); }));
       document.getElementById("commit").onclick = () => {
         const err = document.getElementById("stage-err");
         const miss = itemsOf(st).findIndex((it) => !answered(it, a.resp[it.id]));
         if (miss > -1) { err.textContent = `Question ${miss + 1} still needs an answer.`; err.hidden = false; appEl.querySelectorAll(".item")[miss].scrollIntoView({ block: "center" }); return; }
-        if (!a.confidence) { err.textContent = "Rate your confidence before you lock."; err.hidden = false; return; }
+        const noConf = practice ? itemsOf(st).findIndex((it) => !a.iconf[it.id]) : -1;
+        if (noConf > -1) { err.textContent = `Question ${noConf + 1}: how sure are you?`; err.hidden = false; appEl.querySelectorAll(".item")[noConf].scrollIntoView({ block: "center" }); return; }
+        if (!practice && !a.confidence) { err.textContent = "Rate your confidence before you lock."; err.hidden = false; return; }
         a.committed = true; save(); renderStage(); window.scrollTo(0, 0);
       };
     } else {
       document.getElementById("next").onclick = () => { S.stage += 1; save(); route(); window.scrollTo(0, 0); };
     }
+  }
+
+  // Confidence vs result for practice sets. Question numbers match the order on screen.
+  function calGrid(c, t) {
+    const order = []; c.stages.forEach((st) => itemsOf(st).forEach((it) => order.push(it.id)));
+    const qs = (list) => list.length ? list.map((it) => `Q${order.indexOf(it.id) + 1}` + (it.akat ? ` <small>${esc(it.akat)}</small>` : "")).join("<br>") : `<span class="none">none</span>`;
+    const cell = (k, w, cls) => `<td class="${cls}"><strong>${t.cal[k][w].length}</strong><div>${qs(t.cal[k][w])}</div></td>`;
+    return `<h3>How sure you were vs how you did</h3>
+      <table class="cal">
+        <thead><tr><th></th><th>Right</th><th>Missed</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Sure</th>${cell("sure", "r", "")}${cell("sure", "w", "warn")}</tr>
+          <tr><th scope="row">Think so</th>${cell("think", "r", "")}${cell("think", "w", "")}</tr>
+          <tr><th scope="row">Guessing</th>${cell("guess", "r", "lucky")}${cell("guess", "w", "")}</tr>
+        </tbody>
+      </table>
+      <p class="cal-note"><strong>Review first:</strong> anything you were sure of and missed. That idea feels settled, so you won’t go back to it on your own. <strong>Then:</strong> anything you guessed right. You may not get that lucky on the exam.</p>`;
   }
 
   function renderDone() {
@@ -366,8 +411,8 @@
         <div class="big-score"><strong>${t.pts} / ${t.max}</strong><span>${pct}%</span></div>
         <h3>By clinical judgment step</h3>
         ${STEPS.filter((s) => t.steps[s].max).map((s) => `<div class="sum-row"><span>${esc(STEP_LABEL[s])}</span><span>${t.steps[s].pts} / ${t.steps[s].max}</span></div>`).join("")}
-        <h3>By stage</h3>
-        ${c.stages.map((st, i) => `<div class="sum-row"><span>${esc(st.label)}</span><span>${t.stages[i].pts} / ${t.stages[i].max} · confidence ${esc(t.stages[i].confidence)}/5</span></div>`).join("")}
+        ${isPractice(c) ? calGrid(c, t) : `<h3>By stage</h3>
+        ${c.stages.map((st, i) => `<div class="sum-row"><span>${esc(st.label)}</span><span>${t.stages[i].pts} / ${t.stages[i].max} · confidence ${esc(t.stages[i].confidence)}/5</span></div>`).join("")}`}
         ${t.flags.length ? `<h3 class="flag-h">Red flags to talk through</h3><ul class="flag-list">${t.flags.map((f) => `<li>${esc(f)}</li>`).join("")}</ul>` : ""}
       </div>
       <label class="field"><span>Anything you’d do differently next shift? <em>(optional, not scored)</em></span>

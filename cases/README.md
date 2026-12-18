@@ -28,7 +28,7 @@ IDs D–F are reserved for the CTS Orientation Pathway scenarios.
 | Field | What it does |
 |---|---|
 | `id`, `title`, `concepts` | Shown on the start screen |
-| `kind` | `case` (unfolding) or `practice` (question set; no patient box) |
+| `kind` | `case` (unfolding) or `practice` (question set; no patient box). Practice sets ask *Sure / Think so / Guessing* under every question instead of one 1–5 rating per stage, and the results screen shows confidence vs result. |
 | `through` | Facts true for the whole case. Pinned in the Patient bar from Stage 1 to the end |
 | `stages[].show` | What's new at this stage (yellow box) |
 | `stages[].keep` | Lines from this stage to add to the Patient bar for the stages after it |

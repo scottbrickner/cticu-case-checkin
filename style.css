@@ -148,3 +148,23 @@ td.missed::after { content: "◦"; color: var(--good-ink); font-weight: 800; mar
 .thru ul { margin: 0; padding: 0 14px 10px 14px; list-style: none; max-height: 40vh; overflow: auto; }
 .thru li { padding: 4px 0; border-top: 1px solid var(--hairline); font-size: 14px; color: var(--body); }
 @media (max-width: 719px) { .thru li { font-size: 13px; } }
+
+/* ---- v3: per-question confidence (practice sets) ---- */
+.iconf { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 12px; padding-top: 10px; border-top: 1px dashed var(--hairline); }
+.iconf-q { font-size: 13px; font-weight: 700; color: var(--dim); margin-right: 4px; }
+.pill.sm span { padding: 4px 12px; font-size: 14px; }
+.said { display: block; font-size: 13px; font-weight: 700; color: var(--dim); }
+.cal-tag { display: table; margin: 2px 0 6px; padding: 2px 8px; border-radius: 99px; font-size: 12px; font-weight: 700; background: var(--hairline); color: var(--ink); }
+.cal-tag.warn { background: var(--primary); color: #fff; }
+.cal-tag.lucky { background: var(--secondary-soft); color: var(--primary); }
+table.cal { width: 100%; border-collapse: collapse; font-size: 14px; margin: 6px 0 8px; }
+table.cal th, table.cal td { border: 1px solid var(--hairline); padding: 8px 10px; text-align: left; vertical-align: top; }
+table.cal thead th { font: 800 11px var(--accent); letter-spacing: .06em; text-transform: uppercase; color: var(--dim); }
+table.cal tbody th { color: var(--ink); width: 26%; }
+table.cal td strong { font: 800 18px var(--accent); color: var(--ink); }
+table.cal td small { color: var(--dim); }
+table.cal td.warn { background: #FBEAEA; }
+table.cal td.warn strong { color: var(--primary); }
+table.cal td.lucky { background: var(--secondary-soft); }
+table.cal .none { color: var(--faint); }
+.cal-note { font-size: 14px; color: var(--body); }
