@@ -37,6 +37,12 @@ window.CHECKIN_REGISTRY = [
             rlp: ["C"], benner: ["advanced beginner"], patient: "General ICU",
             ecco: ["Neurologic 1", "Renal 1", "Cardiovascular 3", "Global Perspectives 2"], topics: ["hypoactive delirium", "CAM-ICU", "hyponatremia", "GCS", "stroke recognition"], tiers: ["core"] } },
 
+  { id: "J", file: "cases/J.js", v: 1, kind: "case", listed: false, minutes: 25,
+    title: "Post-op bleeding: the trend you chart past",
+    tags: { akat: ["Hemodynamics", "Transfusion Management", "Multisystem Disorders"],
+            rlp: ["A", "C"], benner: ["advanced beginner"], patient: "CT surgical",
+            ecco: ["Cardiovascular 4", "Hemodynamic 2"], topics: ["chest tube output", "post-op bleeding", "call thresholds", "SBAR", "tamponade", "emergent resternotomy"], tiers: ["core"] } },
+
   { id: "P1", file: "cases/P1.js", v: 1, kind: "practice", listed: false, minutes: 12,
     title: "Practice set 1 · AKAT-style",
     tags: { akat: ["Patient Management", "Respiratory Failure and ARDS", "Heart Failure", "Neurologic Assessment", "Fluid and Electrolytes"],
