@@ -168,20 +168,36 @@
     }
   }
 
+  // ---------- display order ----------
+  // Options show in a random order, fixed for this visit (so re-renders don't jump).
+  // Only the display moves: data-i / values keep the case file's indices, so scoring
+  // and the SharePoint item_detail are unchanged.
+  const ORDER_SEED = Math.floor(Math.random() * 2 ** 31);
+  const orderCache = {};
+  function displayOrder(key, n) {
+    if (orderCache[key]) return orderCache[key];
+    let h = ORDER_SEED;
+    for (const ch of key) h = Math.imul(h ^ ch.charCodeAt(0), 2654435761) >>> 0;
+    const rnd = () => { h = (Math.imul(h ^ (h >>> 15), 2246822507) + 0x9e3779b9) >>> 0; return h / 4294967296; };
+    const idx = Array.from({ length: n }, (_, i) => i);
+    for (let i = n - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [idx[i], idx[j]] = [idx[j], idx[i]]; }
+    return (orderCache[key] = idx);
+  }
+
   // ---------- item rendering ----------
   function renderItem(item, r, locked, ic) {
     // ic is undefined for cases; "" or sure/think/guess for practice sets.
     const name = "it-" + item.id.replace(/\W/g, "");
     let body = "";
     if (item.type === "highlight") {
-      body = `<div class="chips">${item.options.map((o, i) => {
+      body = `<div class="chips">${displayOrder(item.id, item.options.length).map((i) => { const o = item.options[i];
         const on = r.includes(i);
         const cls = locked ? (o.c && on ? "ok" : !o.c && on ? "bad" : o.c ? "missed" : "") : "";
         return `<button type="button" class="chip-opt ${on ? "on" : ""} ${cls}" data-i="${i}" ${locked ? "disabled" : ""} aria-pressed="${on}">${esc(o.t)}</button>`;
       }).join("")}</div>`;
     } else if (item.type === "multi" || item.type === "single") {
       const multi = item.type === "multi";
-      body = `<div class="opts">${item.options.map((o, i) => {
+      body = `<div class="opts">${displayOrder(item.id, item.options.length).map((i) => { const o = item.options[i];
         const on = multi ? r.includes(i) : r === i;
         const cls = locked ? (o.c && on ? "ok" : !o.c && on ? "bad" : o.c ? "missed" : "") : "";
         return `<label class="opt ${cls}"><input type="${multi ? "checkbox" : "radio"}" name="${name}" data-i="${i}" ${on ? "checked" : ""} ${locked ? "disabled" : ""}><span>${esc(o.t)}</span>${locked && on && o.flag ? `<em class="flag">Red flag: ${esc(o.flag)}</em>` : ""}</label>`;
@@ -200,7 +216,7 @@
         bi++;
         const v = r[bi];
         const cls = locked ? (v === p.a ? "ok" : "bad") : "";
-        const sel = `<select data-b="${bi}" class="${cls}" ${locked ? "disabled" : ""}><option value="">Select…</option>${p.o.map((o, oi) => `<option value="${oi}" ${v === oi ? "selected" : ""}>${esc(o)}</option>`).join("")}</select>`;
+        const sel = `<select data-b="${bi}" class="${cls}" ${locked ? "disabled" : ""}><option value="">Select…</option>${displayOrder(item.id + "-b" + bi, p.o.length).map((oi) => `<option value="${oi}" ${v === oi ? "selected" : ""}>${esc(p.o[oi])}</option>`).join("")}</select>`;
         return sel + (locked && v !== p.a ? ` <span class="fix">(${esc(p.o[p.a])})</span>` : "");
       }).join("")}</p>`;
     } else if (item.type === "rank") {
