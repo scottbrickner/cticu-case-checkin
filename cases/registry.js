@@ -43,6 +43,12 @@ window.CHECKIN_REGISTRY = [
             rlp: ["A", "C"], benner: ["advanced beginner"], patient: "CT surgical",
             ecco: ["Cardiovascular 4", "Hemodynamic 2"], topics: ["chest tube output", "post-op bleeding", "call thresholds", "SBAR", "tamponade", "emergent resternotomy"], tiers: ["core"] } },
 
+  { id: "K", file: "cases/K.js", v: 1, kind: "case", listed: false, minutes: 25,
+    title: "Small changes, good numbers: sepsis to DIC",
+    tags: { akat: ["Multisystem Disorders", "Hemodynamics", "Transfusion Management", "Patient Management"],
+            rlp: ["C"], benner: ["advanced beginner"], patient: "CT surgical",
+            ecco: ["Multisystem 1", "Hematology and Immunology 1", "Cardiovascular 4"], topics: ["sepsis", "subtle deterioration", "mottling", "falling temperature", "DIC", "HIT", "sternal wound infection", "SBAR"], tiers: ["core"] } },
+
   { id: "P1", file: "cases/P1.js", v: 1, kind: "practice", listed: false, minutes: 12,
     title: "Practice set 1 · AKAT-style",
     tags: { akat: ["Patient Management", "Respiratory Failure and ARDS", "Heart Failure", "Neurologic Assessment", "Fluid and Electrolytes"],
